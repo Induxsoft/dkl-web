@@ -1,25 +1,36 @@
-﻿#include "dkli.dkh"
+#include "dkli.dkh"
 #set "meta-xml-declaration" ""
 #!
 program "Websencia Render"
 {
+    // crudl/view.dk lo ejecuta con runscript cuando la vista es "<archivo>.jsnwm$<vista>" y le pasa
+    // @crud_context (_websencia_file, _websencia_view, output, parameters, error, http...).
+    // Pinta la vista con websencia.dkl 2.x (valores escapados; ESPEC.md §9 de Websencia).
     #include "functions.dkh"
     #include "serialize.dkh"
     #include "dbr.dkh"
-    
+
     #include "websencia.dkl"
 
     #!
     build_view::
     {
-        ref views=websencia.loadViewModels(@@(@crud_context,"$_websencia_file"))
-        ref view=@@(views, "&views/"+@@(@crud_context,"$_websencia_view"))
-        return fxml(websencia.renderView(@crud_context, view))
+        ref doc=websencia.load(@@(@crud_context,"$_websencia_file"))
+        ref vista=websencia.view(doc,@@(@crud_context,"$_websencia_view"))
+        h=websencia.html(@crud_context,vista)
+        return h
+        exception
+        {
+            m=last_error()
+            do pop_exception()
+            if @websencia_error!="" { m=@websencia_error }
+            do rise_error(-98,m)
+        }
     }
 
-    ##    
-    div{$"#<build_view()>"}
-    
+    ##
+    div
+    {
+        $"#<build_view()>"
+    }
 }
-
-			

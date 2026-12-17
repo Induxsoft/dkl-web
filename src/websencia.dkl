@@ -1,8 +1,51 @@
-﻿#include "dkli.dkh"
+#include "dkli.dkh"
 #!
-module "webscencia"
+module "Websencia, renderizador DKL de vistas .jsnwm:"
 {
+    // Websencia 2.0 (dkl-web). Reemplaza al websencia.dkl 1.x con el mismo nombre de archivo:
+    // quien lo incluye (crudl/websencia.dk, páginas con websencia.renderView) no cambia.
+    // Contrato: ESPEC.md §9 del repo de Websencia (Induxsoft-AI-Code/medida, websencia/ESPEC.md).
+    // Requiere functions.dkh y serialize.dkh incluidos antes.
+    //
+    // websencia.load(archivo)              -> documento .jsnwm (objeto)
+    // websencia.view(&doc, nombre)         -> vista (objeto) o error si no existe
+    // websencia.html(&datos, &vista)       -> HTML de la vista (cadena): <style>, árbol y <script>
+    // websencia.deps(&doc, carpeta)        -> {styles:[], scripts:[], names:[], unknown:[]} de los .dep
+    // websencia.deps_html(&doc, carpeta)   -> etiquetas <link>/<script> de las dependencias
+    // websencia.body_attrs(&datos, &vista) -> atributos de <body> de la vista (bodyAttributes), para quien
+    //                                          arme la página completa (en CRUD-L la vista es un fragmento)
+    //
+    // Compatibilidad con 1.x (al final del archivo):
+    // websencia.loadViewModels(archivo)     -> como websencia.load
+    // websencia.renderView(&datos, &vista)  -> escribe la vista en el nodo abierto de quien llama, dentro de
+    //                                          <websencia-view style="display:contents"> (no cambia la maquetación)
+    // @foreach / @if, downloadImages y las globales de 1.x (@no_styles y @no_script se respetan).
+    //
+    // Reglas (distintas de websencia.dkl 1.x):
+    // - Cada marca #<expr> se evalúa UNA vez y su valor no se vuelve a evaluar.
+    // - El valor se escapa siempre: en texto & < >, en atributos además ". #<!expr> lo deja sin
+    //   escapar (HTML crudo), solo en contenido y textos; en atributos se escapa igual.
+    // - #<expr:formato> aplica format(); el ':' cuenta solo fuera de comillas y paréntesis.
+    // - La marca termina en el primer '>' fuera de comillas, paréntesis y corchetes que no
+    //   sea '>=' (como expr.js): #<ifstr(@('#n')>1,'a','b')> funciona.
+    // - Dentro de script/style el valor no se escapa como HTML: '<' se escribe <.
+    // - styles y jscode de la vista se escriben tal cual: no se evalúan.
+    // - Atributos declarables: data-ws-bool-<atributo>="expr" (atributo booleano si expr es
+    //   verdadera), data-ws-if-<atributo>="expr" (el atributo solo si expr es verdadera),
+    //   data-ws-class-<clase>="expr" (la clase solo si expr es verdadera). No se escriben.
+    // - El texto suelto (textnode) sale en su lugar, entre los elementos.
+    // - data-dkl-dynamic: @foreach(lista) y @if(cond) pintan solo los hijos (components);
+    //   cualquier otra expresión es un componente DKL: se evalúa con @DynamicContext
+    //   (component, view, element, input) y su salida declarativa se inserta en su lugar.
 
+    @websencia_version="2.0.0"
+    @websencia_on_error="raise"
+    @websencia_error=""
+    @websencia_no_styles=@false
+    @websencia_no_script=@false
+
+    // Globales de websencia.dkl 1.x (se conservan para quien las asigne; @no_dynamic ya no hace nada:
+    // styles y jscode nunca se evalúan)
     @default_tagName="div"
     @dkl_att_prefix="data-dkl-property-"
     @dynamic_attribute="data-dkl-dynamic"
@@ -13,6 +56,814 @@ module "webscencia"
     @no_dynamic=@false
     @no_styles=@false
     @no_script=@false
+
+    @wsr_void=",area,base,br,col,embed,hr,img,input,link,meta,param,source,track,wbr,"
+    @wsr_scriptlike=",script,style,"
+    @wsr_capture=@false
+    @wsr_buf=""
+
+    #!
+    wsr.esc_text::s
+    {
+        return replace(replace(replace(s,"&","&amp;"),"<","&lt;"),">","&gt;")
+    }
+
+    #!
+    wsr.esc_attr::s
+    {
+        return replace(wsr.esc_text(s),'"',"&quot;")
+    }
+
+    #!
+    wsr.esc_script::s
+    {
+        return replace(s,"<","\\u003c")
+    }
+
+    #!
+    wsr.inlist::palabra, lista
+    {
+        return contains(lista,","+tolower(palabra)+",")
+    }
+
+    #!
+    wsr.markend::s, desde
+    {
+        // Posición del '>' que cierra la marca abierta en desde-2, o -1.
+        n=length(s)
+        depth=0
+        q=""
+        for i=desde; i<n
+        {
+            ch=substring(s,i,1)
+            if q!=""
+            {
+                if ch==q { q="" }
+            }
+            else
+            {
+                if ch=="'" || ch=='"' { q=ch }
+                if ch=="(" || ch=="[" { depth=depth+1 }
+                if ch==")" || ch=="]"
+                {
+                    if depth>0 { depth=depth-1 }
+                }
+                if ch==">" && depth==0
+                {
+                    nx=""
+                    if i+1<n { nx=substring(s,i+1,1) }
+                    if nx!="=" { return i }
+                }
+            }
+        }
+        return -1
+    }
+
+    #!
+    wsr.fmtpos::s
+    {
+        // Posición del ':' de formato (fuera de comillas, paréntesis y corchetes), o -1.
+        n=length(s)
+        depth=0
+        q=""
+        for i=0; i<n
+        {
+            ch=substring(s,i,1)
+            if q!=""
+            {
+                if ch==q { q="" }
+            }
+            else
+            {
+                if ch=="'" || ch=='"' { q=ch }
+                if ch=="(" || ch=="[" { depth=depth+1 }
+                if ch==")" || ch=="]"
+                {
+                    if depth>0 { depth=depth-1 }
+                }
+                if ch==":" && depth==0 { return i }
+            }
+        }
+        return -1
+    }
+
+    #!
+    wsr.value::e, fmt
+    {
+        // Evalúa la expresión una sola vez y devuelve su texto (sin escapar).
+        wsr_s=""
+        if fmt!=""
+        {
+            wsr_n=0
+            wsr_n=eval(e)
+            wsr_s=format(wsr_n,fmt)
+            return wsr_s
+        }
+        wsr_s=eval("str(" + e + ")")
+        return wsr_s
+        exception
+        {
+            wsr_m=last_error()
+            do pop_exception()
+            if @websencia_on_error=="empty" { return "" }
+            // El motor convierte un rise_error anidado en «Tipos no coinciden» al pasar por una asignación
+            // de cadena: el detalle queda en @websencia_error (crudl/websencia.dk lo vuelve a lanzar).
+            @websencia_error="websencia: error al evaluar la marca [" + e + "]: " + wsr_m
+            do rise_error(-98,@websencia_error)
+        }
+    }
+
+    #!
+    wsr.mark::expr, modo
+    {
+        e=trim(expr)
+        raw=@false
+        if substring(e,0,1)=="!"
+        {
+            raw=@true
+            e=trim(left(e,1))
+        }
+        fmt=""
+        p=wsr.fmtpos(e)
+        if p>=0
+        {
+            fmt=trim(left(e,p+1))
+            e=trim(substring(e,0,p))
+        }
+        v=wsr.value(e,fmt)
+        if modo=="attr" { return wsr.esc_attr(v) }
+        if modo=="script"
+        {
+            if raw { return v }
+            return wsr.esc_script(v)
+        }
+        if modo=="html"
+        {
+            if raw { return v }
+            return wsr.esc_text(v)
+        }
+        return v
+    }
+
+    #!
+    wsr.lit::s, modo
+    {
+        if modo=="attr" { return wsr.esc_attr(s) }
+        return s
+    }
+
+    #!
+    wsr.tpl::s, modo
+    {
+        // modo: html (contenido y textos: literal tal cual, valores escapados), attr (todo escapado),
+        // script (literal tal cual, valores con < como <) y raw (nada se escapa: propiedades
+        // de componentes DKL).
+        if findstrex(s,"#<",@true)<0 { return wsr.lit(s,modo) }
+        out=""
+        rest=s
+        seguir=@true
+        while seguir
+        {
+            p=findstrex(rest,"#<",@true)
+            e=-1
+            if p>=0 { e=wsr.markend(rest,p+2) }
+            if e<0
+            {
+                seguir=@false
+            }
+            else
+            {
+                out=out + wsr.lit(substring(rest,0,p),modo) + wsr.mark(substring(rest,p+2,e-p-2),modo)
+                rest=left(rest,e+1)
+            }
+        }
+        return out + wsr.lit(rest,modo)
+    }
+
+    #!
+    wsr.cond::v
+    {
+        // Expresión de un atributo declarable; acepta también la forma #<expr>.
+        e=trim(v)
+        if findstrex(e,"#<",@true)==0 && right(e,1)==">" { e=substring(e,2,length(e)-3) }
+        return e
+    }
+
+    #!
+    wsr.truthy::e
+    {
+        s=trim(wsr.value(e,""))
+        if s=="" || s=="0" || tolower(s)=="false" { return @false }
+        if replace(replace(replace(s,"0",""),".",""),"-","")=="" { return @false }
+        return @true
+    }
+
+    #!
+    wsr.attval::&atts, k
+    {
+        t=field.typeof(atts,k)
+        if t==3 { return to.json(field.obj(atts,k)) }
+        if t==2 { return str(field.num(atts,k)) }
+        return field.str(atts,k)
+        exception
+        {
+            do pop_exception()
+        }
+        return ""
+    }
+
+    #!
+    wsr.safe_name::k
+    {
+        if k=="" { return @false }
+        if contains(k," ") || contains(k,'"') || contains(k,"'") || contains(k,">") || contains(k,"<") || contains(k,"/") || contains(k,"=") { return @false }
+        return @true
+    }
+
+    #!
+    wsr.classname::&l, i
+    {
+        return field.str(list.obj(l,i),"name")
+        exception
+        {
+            do pop_exception()
+        }
+        return list.str(l,i)
+    }
+
+    #!
+    wsr.classes::&node
+    {
+        cad=""
+        ref l=field.dobj(node,"classes",@null)
+        if not(isnull(l))
+        {
+            for i=0; i<list.count(l)
+            {
+                c=wsr.classname(l,i)
+                if c!="" { cad=trim(cad + " " + c) }
+            }
+        }
+        ref atts=field.dobj(node,"attributes",@null)
+        if not(isnull(atts))
+        {
+            ref names=list.create_from_fields(atts)
+            for i=0; i<list.count(names)
+            {
+                k=list.str(names,i)
+                if findstr(k,"data-ws-class-")==0
+                {
+                    if wsr.truthy(wsr.cond(wsr.attval(atts,k))) { cad=trim(cad + " " + left(k,14)) }
+                }
+            }
+        }
+        return cad
+    }
+
+    #!
+    wsr.attrs::&node
+    {
+        out=""
+        cls=wsr.classes(node)
+        puso_class=@false
+        ref atts=field.dobj(node,"attributes",@null)
+        if not(isnull(atts))
+        {
+            ref names=list.create_from_fields(atts)
+            for i=0; i<list.count(names)
+            {
+                k=list.str(names,i)
+                lk=tolower(k)
+                if findstr(lk,"data-ws-bool-")==0
+                {
+                    a=left(k,13)
+                    if wsr.safe_name(a)
+                    {
+                        if wsr.truthy(wsr.cond(wsr.attval(atts,k))) { out=out + " " + a + '=""' }
+                    }
+                }
+                if findstr(lk,"data-ws-")!=0 && wsr.safe_name(k)
+                {
+                    poner=@true
+                    if field.exist(atts,"data-ws-if-" + k)
+                    {
+                        poner=wsr.truthy(wsr.cond(wsr.attval(atts,"data-ws-if-" + k)))
+                    }
+                    if lk=="class"
+                    {
+                        if cls!="" { out=out + ' class="' + wsr.esc_attr(cls) + '"' }
+                        if cls=="" && poner { out=out + ' class="' + wsr.tpl(wsr.attval(atts,k),"attr") + '"' }
+                        puso_class=@true
+                        poner=@false
+                    }
+                    if poner { out=out + " " + k + '="' + wsr.tpl(wsr.attval(atts,k),"attr") + '"' }
+                }
+            }
+        }
+        if cls!="" && not(puso_class) { out=out + ' class="' + wsr.esc_attr(cls) + '"' }
+        return out
+    }
+
+    #!
+    wsr.tag::&node
+    {
+        // tagName > type > div; '' o textnode = texto suelto; comment/null no se pintan.
+        t=""
+        if field.exist(node,"tagName")
+        {
+            t=trim(field.dstr(node,"tagName",""))
+            if t=="" { return "textnode" }
+            return t
+        }
+        if field.exist(node,"type")
+        {
+            t=trim(field.dstr(node,"type",""))
+            if t=="" { return "textnode" }
+            switch t
+            {
+                case "text" { t="div" }
+                case "default" { t="div" }
+                case "wrapper" { t="div" }
+                case "link" { t="a" }
+                case "image" { t="img" }
+                case "row" { t="tr" }
+                case "cell" { t="td" }
+                case "map" { t="iframe" }
+            }
+            return t
+        }
+        return "div"
+    }
+
+    #!
+    wsr.textmode::ptag
+    {
+        if wsr.inlist(ptag,@wsr_scriptlike) { return "script" }
+        return "html"
+    }
+
+    #!
+    wsr.list::&input, &view, &comps, ptag
+    {
+        out=""
+        if isnull(comps) { return out }
+        for i=0; i<list.count(comps)
+        {
+            out=out + wsr.node(input,view,list.obj(comps,i),ptag)
+        }
+        return out
+    }
+
+    #!
+    wsr.node::&input, &view, &node, ptag
+    {
+        tag=wsr.tag(node)
+        ltag=tolower(tag)
+        if ltag=="comment" || ltag=="null" { return "" }
+        if ltag=="textnode" { return wsr.tpl(field.dstr(node,"content",""),wsr.textmode(ptag)) }
+        ref atts=field.dobj(node,"attributes",@null)
+        if not(isnull(atts))
+        {
+            dyn=trim(field.dstr(atts,"data-dkl-dynamic",""))
+            if dyn!="" { return wsr.dynamic(input,view,node,dyn) }
+        }
+        if not(wsr.safe_name(tag)) { do rise_error(-98,"websencia: etiqueta no válida [" + tag + "]") }
+        h="<" + tag + wsr.attrs(node) + ">"
+        v=field.dstr(node,"void","")
+        if tolower(v)=="true" || v=="1" { return h }
+        if v=="" && wsr.inlist(ltag,@wsr_void) { return h }
+        c=field.dstr(node,"content","")
+        if c!="" { h=h + wsr.tpl(c,wsr.textmode(ltag)) }
+        return h + wsr.list(input,view,field.dobj(node,"components",@null),ltag) + "</" + tag + ">"
+    }
+
+    #!
+    wsr.dynarg::d, nombre
+    {
+        // Argumento de nombre(...) si d es exactamente esa llamada; si no, una cadena con un solo espacio.
+        n=length(nombre)
+        if tolower(substring(d,0,n))!=nombre { return " " }
+        r=trim(left(d,n))
+        if substring(r,0,1)!="(" || right(r,1)!=")" { return " " }
+        return trim(substring(r,1,length(r)-2))
+    }
+
+    #!
+    wsr.dynamic::&input, &view, &node, d
+    {
+        out=""
+        ref comps=field.dobj(node,"components",@null)
+        arg=wsr.dynarg(d,"@foreach")
+        if arg!=" "
+        {
+            ref wsr_l=eval(arg)
+            cnt=@count(wsr_l)
+            for i=0; i<cnt
+            {
+                ref wsr_it=@item(wsr_l,i)
+                tenia=wsr.ctx_begin(wsr_it)
+                out=out + wsr.list(input,view,comps,"")
+                do wsr.ctx_end(wsr_it,tenia)
+            }
+            return out
+        }
+        arg=wsr.dynarg(d,"@if")
+        if arg!=" "
+        {
+            if wsr.truthy(arg) { out=wsr.list(input,view,comps,"") }
+            return out
+        }
+        out=wsr.component(input,view,node,d)
+        return out
+    }
+
+    #!
+    wsr.ctx_begin::&obj
+    {
+        // @context.begin agrega __parent al objeto; se quita al salir para que to.json siga
+        // funcionando con los mismos datos (defecto de websencia.dkl tras @foreach).
+        tenia=@true
+        tenia=field.exist(obj,"__parent")
+        do @context.begin(obj)
+        return tenia
+        exception
+        {
+            do pop_exception()
+        }
+        do @context.begin(obj)
+        return @true
+    }
+
+    #!
+    wsr.ctx_end::&obj, tenia
+    {
+        do @context.end()
+        if not(tenia) { do field.remove(obj,"__parent") }
+        exception
+        {
+            do pop_exception()
+        }
+    }
+
+    // ---- componentes DKL propios ----
+
+    #!
+    wsr.setpath::&rec, ruta, &valor, esobj, texto
+    {
+        ref partes=split(ruta,"/")
+        ref r=rec
+        n=list.count(partes)
+        for i=0; i<n-1
+        {
+            p=list.str(partes,i)
+            if p!=""
+            {
+                if field.typeof(r,p)!=3 { r<p+"*">:record.create() }
+                ref r=field.obj(r,p)
+            }
+        }
+        k=list.str(partes,n-1)
+        if esobj { r<k+"*">:valor }
+        if not(esobj) { r<k>:texto }
+    }
+
+    #!
+    wsr.model_add::&m, &node, raiz
+    {
+        ref atts=field.dobj(node,"attributes",@null)
+        if not(isnull(atts))
+        {
+            member=field.dstr(atts,"data-dkl-member","")
+            filtro=replace(field.dstr(atts,"data-dkl-attributes","")," ","")
+            if filtro=="*" { filtro="" }
+            if member!="" || raiz
+            {
+                ref names=list.create_from_fields(atts)
+                cls=wsr.classes(node)
+                if cls!="" && not(field.exist(atts,"class"))
+                {
+                    kc="class"
+                    kc -> names
+                }
+                for i=0; i<list.count(names)
+                {
+                    k=list.str(names,i)
+                    poner=not(isanyword(k,"data-dkl-member,data-dkl-attributes,data-dkl-dynamic"))
+                    if filtro!=""
+                    {
+                        if not(isanyword(k,filtro)) { poner=@false }
+                    }
+                    if poner
+                    {
+                        v=""
+                        if k=="class" && cls!="" { v=cls }
+                        if not(k=="class" && cls!="") { v=wsr.attval(atts,k) }
+                        nombre=k
+                        if findstr(nombre,"data-dkl-property-")==0 { nombre=left(nombre,18) }
+                        ruta=nombre
+                        if member!="" { ruta=member + "/" + nombre }
+                        ref an=list.create_from_fields(atts)
+                        for j=0; j<list.count(an)
+                        {
+                            if contains(ruta,"@" + list.str(an,j)) { ruta=replace(ruta,"@" + list.str(an,j),wsr.attval(atts,list.str(an,j))) }
+                        }
+                        if contains(ruta,"@id") { ruta=replace(ruta,"@id","id_" + uuid()) }
+                        if v=="@innerComponents"
+                        {
+                            ref inner=from.json(to.json(field.dobj(node,"components",list.create())))
+                            do wsr.setpath(m,ruta,inner,@true,"")
+                        }
+                        else
+                        {
+                            if right(ruta,1)=="*"
+                            {
+                                ref o=from.json(wsr.tpl(v,"raw"))
+                                do wsr.setpath(m,rremove(ruta,1),o,@true,"")
+                            }
+                            else
+                            {
+                                do wsr.setpath(m,ruta,@null,@false,wsr.tpl(v,"raw"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ref comps=field.dobj(node,"components",@null)
+        if not(isnull(comps))
+        {
+            for i=0; i<list.count(comps)
+            {
+                do wsr.model_add(m,list.obj(comps,i),@false)
+            }
+        }
+    }
+
+    #!
+    wsr.component::&input, &view, &node, d
+    {
+        new wsr_m { }
+        do wsr.model_add(wsr_m,node,@true)
+        tenia=isset("@DynamicContext")
+        if tenia { ref wsr_prev=@DynamicContext }
+        new wsr_dc
+        {
+            @"component*":wsr_m
+            @"view*":view
+            @"element*":node
+            @"input*":input
+        }
+        ref @DynamicContext=wsr_dc
+        // Lo que escriba wsr.emit (renderView, @foreach/@if de 1.x) durante el componente va al búfer, no
+        // como elemento <websencia-view>
+        wsr_cap=@wsr_capture
+        wsr_buf=@wsr_buf
+        @wsr_capture=@true
+        @wsr_buf=""
+        wsr_h=""
+        ##
+        #set "dkl/hide-element" "true"
+        wsrcapture
+        {
+            #!
+            wsr_h=fxml(eval(d))
+            #$
+        }
+        ##
+        wsr_h=wsr_h + @wsr_buf
+        @wsr_capture=wsr_cap
+        @wsr_buf=wsr_buf
+        if tenia { ref @DynamicContext=wsr_prev }
+        return wsr_h
+        exception
+        {
+            wsr_e=last_error()
+            do pop_exception()
+            @wsr_capture=wsr_cap
+            @wsr_buf=wsr_buf
+            if tenia { ref @DynamicContext=wsr_prev }
+            // Como en wsr.value: el motor cambia el mensaje anidado por «Tipos no coinciden»; el detalle queda
+            // en @websencia_error (si una marca de adentro ya lo dejó, se conserva el suyo)
+            if @websencia_error=="" { @websencia_error="websencia: error en el componente [" + d + "]: " + wsr_e }
+            do rise_error(-98,@websencia_error)
+        }
+    }
+
+    // ---- API ----
+
+    #!
+    websencia.load::archivo
+    {
+        ruta=archivo
+        if isset("@http_context") && not(file.exists(ruta))
+        {
+            ruta=path.concat(dir.name(field.dstr(@http_context,"request/headers/PATH_TRANSLATED","")),archivo)
+        }
+        if not(file.exists(ruta)) { do rise_error(-99,"websencia: no existe el archivo de vistas") }
+        txt=file.rtext(ruta)
+        ref doc=from.json(txt)
+        return doc
+    }
+
+    #!
+    websencia.view::&doc, nombre
+    {
+        ref vs=field.dobj(doc,"views",@null)
+        if isnull(vs) { do rise_error(-99,"websencia: el documento no tiene vistas") }
+        if not(field.exist(vs,nombre)) { do rise_error(-99,"websencia: no existe la vista [" + nombre + "]") }
+        ref v=field.obj(vs,nombre)
+        return v
+    }
+
+    #!
+    websencia.html::&input, &view
+    {
+        if isnull(view) { do rise_error(-99,"websencia: la vista es nula") }
+        @websencia_error=""
+        tenia=wsr.ctx_begin(input)
+        out=""
+        css=field.dstr(view,"styles","")
+        if css!="" && not(@websencia_no_styles) && not(@no_styles) { out="<style>" + css + "</style>" }
+        out=out + wsr.list(input,view,field.dobj(view,"components",@null),"")
+        js=field.dstr(view,"jscode","")
+        if js!="" && not(@websencia_no_script) && not(@no_script) { out=out + "<script>" + js + "</script>" }
+        do wsr.ctx_end(input,tenia)
+        return out
+    }
+
+    // ---- dependencias (.dep) ----
+
+    #!
+    wsr.depkey::nombre
+    {
+        k=tolower(trim(nombre))
+        if right(k,4)==".dep" { k=rremove(k,4) }
+        return k
+    }
+
+    #!
+    wsr.addunique::&l, s
+    {
+        for i=0; i<list.count(l)
+        {
+            if list.str(l,i)==s { return }
+        }
+        s -> l
+    }
+
+    #!
+    wsr.sufijo::ls, ext
+    {
+        // ¿ls termina en ext, o tiene ext seguido de ? o #? (como /\.css(?:[?#].*)?$/ de src/deps)
+        if right(ls,length(ext))==ext { return @true }
+        if contains(ls,ext + "?") || contains(ls,ext + "#") { return @true }
+        return @false
+    }
+
+    #!
+    wsr.es_url::nombre
+    {
+        // Dependencia ad hoc (isUrlDependence de src/deps/index.js): URL, ruta /, ./ o ../, o .css/.js/.mjs
+        ls=tolower(trim(nombre))
+        if findstr(ls,"//")==0 || contains(ls,"://") { return @true }
+        if findstr(ls,"/")==0 || findstr(ls,"./")==0 || findstr(ls,"../")==0 { return @true }
+        if wsr.sufijo(ls,".css") || wsr.sufijo(ls,".js") || wsr.sufijo(ls,".mjs") { return @true }
+        return @false
+    }
+
+    #!
+    websencia.deps::&doc, carpeta
+    {
+        new r
+        {
+            @"styles*":list.create()
+            @"scripts*":list.create()
+            @"names*":list.create()
+            @"unknown*":list.create()
+        }
+        ref ds=field.dobj(doc,"dependences",@null)
+        if isnull(ds) { return r }
+        for i=0; i<list.count(ds)
+        {
+            k=wsr.depkey(list.str(ds,i))
+            f=path.concat(carpeta,k + ".dep")
+            adhoc=@false
+            if not(file.exists(f)) { adhoc=wsr.es_url(list.str(ds,i)) }
+            if adhoc
+            {
+                // Dependencia ad hoc: la URL tal cual (las relativas quedan relativas a la página)
+                u=trim(list.str(ds,i))
+                ref ns0=field.obj(r,"names")
+                ya0=@false
+                for j=0; j<list.count(ns0)
+                {
+                    if list.str(ns0,j)==u { ya0=@true }
+                }
+                if not(ya0)
+                {
+                    u -> ns0
+                    if wsr.sufijo(tolower(u),".css") { do wsr.addunique(field.obj(r,"styles"),u) }
+                    if not(wsr.sufijo(tolower(u),".css")) { do wsr.addunique(field.obj(r,"scripts"),u) }
+                }
+            }
+            if not(file.exists(f)) && not(adhoc)
+            {
+                do wsr.addunique(field.obj(r,"unknown"),list.str(ds,i))
+            }
+            if file.exists(f)
+            {
+                ya=@false
+                ref ns=field.obj(r,"names")
+                for j=0; j<list.count(ns)
+                {
+                    if list.str(ns,j)==k { ya=@true }
+                }
+                if not(ya)
+                {
+                    k -> ns
+                    txt=file.rtext(f)
+                    ref d=from.json(txt)
+                    ref st=field.dobj(d,"styles",@null)
+                    if not(isnull(st))
+                    {
+                        for j=0; j<list.count(st)
+                        {
+                            do wsr.addunique(field.obj(r,"styles"),list.str(st,j))
+                        }
+                    }
+                    ref sc=field.dobj(d,"scripts",@null)
+                    if not(isnull(sc))
+                    {
+                        for j=0; j<list.count(sc)
+                        {
+                            do wsr.addunique(field.obj(r,"scripts"),list.str(sc,j))
+                        }
+                    }
+                }
+            }
+        }
+        return r
+    }
+
+    #!
+    websencia.deps_html::&doc, carpeta
+    {
+        ref r=websencia.deps(doc,carpeta)
+        ref st=field.obj(r,"styles")
+        ref sc=field.obj(r,"scripts")
+        out=""
+        for i=0; i<list.count(st)
+        {
+            if out!="" { out=out + "\n" }
+            out=out + '<link rel="stylesheet" href="' + replace(replace(list.str(st,i),"&","&amp;"),'"',"&quot;") + '">'
+        }
+        for i=0; i<list.count(sc)
+        {
+            if out!="" { out=out + "\n" }
+            out=out + '<script src="' + replace(replace(list.str(sc,i),"&","&amp;"),'"',"&quot;") + '"></script>'
+        }
+        return out
+    }
+
+    #!
+    websencia.body_attrs::&input, &vista
+    {
+        // Atributos de <body> (bodyAttributes, de fromHTML): escapados, con sus marcas evaluadas una vez
+        // con los mismos datos que websencia.html.
+        out=""
+        ref ba=field.dobj(vista,"bodyAttributes",@null)
+        if isnull(ba) { return out }
+        tenia=wsr.ctx_begin(input)
+        ref names=list.create_from_fields(ba)
+        for i=0; i<list.count(names)
+        {
+            k=list.str(names,i)
+            if wsr.safe_name(k) { out=out + " " + k + '="' + wsr.tpl(wsr.attval(ba,k),"attr") + '"' }
+        }
+        do wsr.ctx_end(input,tenia)
+        return out
+    }
+
+    // ---- compatibilidad con websencia.dkl 1.x ----
+
+    #!
+    wsr.emit::h
+    {
+        // Escribe HTML ya armado en el nodo abierto de quien llama. Un texto suelto escrito desde una
+        // función se pierde; dentro de un elemento no. display:contents deja la maquetación igual.
+        // Dentro de un componente (wsr.component) se acumula en @wsr_buf y sale sin envoltura.
+        if @wsr_capture
+        {
+            @wsr_buf=@wsr_buf + h
+            return
+        }
+        ##
+        "websencia-view"(style="display:contents")
+        {
+            $"#<h>"
+        }
+        ##
+    }
 
     #!
     downloadImages::&attributes
@@ -28,483 +879,59 @@ module "webscencia"
             attributes<"src">:path.concat(@relative_img_folder,file.name(@@(attributes,"src")))
         }
     }
-    
-    #!
-    websencia.renderView:: &input, &view
-    {
-        if isnull(view) { do rise_error(-99,"View model can't be null") }
-        
-        do @context.begin(input)
-
-        if @@(view,"styles")!="" && not(@no_styles)
-        {
-            if not(@no_dynamic)
-            {
-                ##
-                style{$"#<ftext(@@(view,'styles'))>"}
-                ##
-            }
-            else
-            {
-                ##
-                style{$"#<@@(view,'styles')>"}
-                ##
-            }
-        }
-        
-        do _renderView(input,view)
-
-        if @@(view,"jscode")!="" && not(@no_script)
-        {
-            if not(@no_dynamic)
-            {
-                ##
-                script{$"#<ftext(@@(view,'jscode'))>"}
-                ##
-            }
-            else
-            {
-                ##
-                script{$"#<@@(view,'jscode')>"}
-                ##
-            }
-        }
-
-        do @context.end()
-
-
-    }
 
     #!
     websencia.loadViewModels::filename
     {
-        fullpath=filename
+        ref d=websencia.load(filename)
+        return d
+    }
 
-        if isset("@http_context") && not(file.exists(fullpath))
+    #!
+    websencia.renderView::&input, &view
+    {
+        // 1.x: escribía la vista como elementos en el nodo abierto (crudl/websencia.dk la tomaba con fxml)
+        @websencia_error=""
+        if isnull(view) { do rise_error(-99,"View model can't be null") }
+        h=websencia.html(input,view)
+        do wsr.emit(h)
+        exception
         {
-            fullpath=path.concat( dir.name(field.dstr(@http_context,"request/headers/PATH_TRANSLATED","")), filename)
+            m=last_error()
+            do pop_exception()
+            if @websencia_error!="" { m=@websencia_error }
+            do rise_error(-98,m)
         }
-
-        if not(file.exists(fullpath)) { do rise_error(-99,"View models file not found") }
-
-        return from.json(file.rtext(fullpath))
     }
 
     #!
     @foreach::&data
     {
-        for i=0;i<@count(data)
+        // Solo si se llama como componente (data-dkl-dynamic con otra forma que @foreach(...)): pinta los hijos
+        // del elemento por cada renglón, como 1.x.
+        ref wsr_el=@@(@DynamicContext,"&element")
+        ref wsr_v=@@(@DynamicContext,"&view")
+        ref wsr_in=@@(@DynamicContext,"&input")
+        out=""
+        cnt=@count(data)
+        for i=0; i<cnt
         {
-            ref components=@@(@DynamicContext,"&element/components")
-            ref view=@@(@DynamicContext,"&view")
-            ref input=@@(@DynamicContext,"&input")
-            if not(isnull(components))
-            {
-                do @context.begin(@item(data,i))
-                do __iteraComponents(input, view,components, "")
-                exception{}
-                do @context.end()
-            }
+            ref wsr_it=@item(data,i)
+            tenia=wsr.ctx_begin(wsr_it)
+            out=out + wsr.list(wsr_in,wsr_v,field.dobj(wsr_el,"components",@null),"")
+            do wsr.ctx_end(wsr_it,tenia)
         }
+        do wsr.emit(out)
     }
 
     #!
     @if::value
     {
-        if value
-        {
-            ref components=@@(@DynamicContext,"&element/components")
-            ref view=@@(@DynamicContext,"&view")
-            ref input=@@(@DynamicContext,"&input")
-
-            if not(isnull(components))
-            {
-                do __iteraComponents(input, view,components, "")
-                exception{}
-            }
-        }
-    }
-
-    #!
-    _renderView::&input, &view
-    {
-        do __iteraComponents(input, view, field.dobj(view,"components",@null), field.dstr(view,"content",""))
-    }
-
-    #!
-    __attString::&att
-    {
-        if isnull(att) {return ""}
-        ref l=list.create_from_fields(att)
-        cad=""
-        for i=0;i<list.count(l)-1
-        {
-            cad=cad+list.str(l,i)+" = " +'"' +field.dstr(att,list.str(l,i),"")+'" '
-        }
-
-        return trim(cad)
-    }
-
-    #!
-    __getClassNameFromList::&l,i
-    {
-        return field.str(list.obj(l,i),"name")
-        exception{}
-        return list.str(l,i)
-    }
-
-    #!
-    __class_list::&l
-    {
-        if isnull(l) { return ""}
-
-        cad=""
-
-        for i=0;i<list.count(l)
-        {
-            cad=cad+__getClassNameFromList(l,i)+" "
-        }
-
-        return trim(cad)
-    }
-
-    #!
-    __genAttributes:: &attributes, &classes
-    {
-        if isnull(attributes){ ref attributes=record.create()}
-
-        new keyvalue
-        {
-            @"key":""
-            @"value":""
-        }
-
-        str_classes=__class_list(classes)
-        if (str_classes!=""){ attributes<"class">:str_classes }
-
-        str_attributes=__attString(attributes)
-
-        ref l=list.create_from_fields(attributes)
-
-        if list.count(l)>0
-        {
-            str_attributes=str_attributes + " " + list.str(l,list.count(l)-1)
-            keyvalue<"key">:str_attributes
-            keyvalue<"value">:field.str(attributes,list.str(l,list.count(l)-1))
-        }
-        
-        return keyvalue
-    }
-   
-    #!
-    _renderHtmlElement::&input,&view, &component
-    {
-        ref components=field.dobj(component,"components",@null)
-        ref attributes=field.dobj(component,"attributes",@null)
-        ref classes=field.dobj(component,"classes",@null)
-
-        if isnull(attributes){ref attributes=record.create()}
-
-        if trim(field.dstr(attributes,@dynamic_attribute,""))!=""
-        {
-            do _renderDynamicElement(input, view, component)
-            return
-        }
-
-        tagName=trim(field.dstr(component, "tagName",field.dstr(component,"type",@default_tagName)))
-
-        if tolower(tagName)=="comment" || tolower(tagName)=="null" || tagName=="" { return }
-
-        if tagName=="textnode" { tagName="span"}
-
-        //
-        if tolower(tagName)=="img"
-        {
-            do downloadImages(attributes)
-        }
-        //
-        
-        ref att_keyvalue=__genAttributes(attributes,classes)
-
-        //Reemplazar marcado de Devkron en el contexto
-        if not(@no_dynamic)
-        {
-            att_keyvalue<"key">:ftext(field.str(att_keyvalue,"key"))
-            att_keyvalue<"value">:ftext(field.str(att_keyvalue,"value"))
-            content=ftext(field.dstr(component,"content",""))
-        }
-        else
-        {
-            att_keyvalue<"key">:field.str(att_keyvalue,"key")
-            att_keyvalue<"value">:field.str(att_keyvalue,"value")
-            content=field.dstr(component,"content","")
-        }
-        /////////////////////////////////////////////////////////////
-        
-        if parse.bool(field.dstr(component,"void","false"))
-        { 
-            ##
-            "#<tagName>"("#<field.str(att_keyvalue,'key')>"="#<field.str(att_keyvalue,'value')>"){}
-            ##
-            return
-        }
-
-        ##
-        "#<tagName>"("#<field.str(att_keyvalue,'key')>"="#<field.str(att_keyvalue,'value')>")
-        {
-            ##
-            content=__iteraComponents(input, view, components,content)
-            ##
-            $"#<content>"     
-        }
-        ##
-        
-    }
-
-    #!
-    __iteraComponents::&input, &view, &components, content
-    {
-        for i=0;i<list.count(components)
-        {
-            ref cmp=list.obj(components,i)
-            
-            tag=trim(field.dstr(cmp, "tagName",field.dstr(cmp,"type",@default_tagName)))
-            if tolower(tag)!="comment" && tolower(tag)!="null" && tag!=""
-            {
-                if tag!="textnode"
-                {
-                    do _renderHtmlElement(input,view,cmp)
-                }
-                else
-                {
-                    content=content+field.dstr(cmp,"content","")
-                }
-            }
-        }
-        if not(@no_dynamic) 
-        {
-            return ftext(content)
-        }
-        else
-        {
-            return content
-        }
-    }
-
-    #!
-    __replace_atts::&atts, cad
-    {
-        ref l=list.create_from_fields(atts)
-        
-        for i=0;i<list.count(l)
-        {
-            cad=replace(cad, "@"+list.str(l,i),field.str(atts,list.str(l,i)))
-        }
-
-        return cad
-    }
-
-    #!
-    __add_attribute::&atts,dklmember,&rec,fname,fvalue
-    {
-        
-        nf=""
-
-        if isanyword(fname,@dkl_att_reserved) { return }
-
-        if findstr(fname,@dkl_att_prefix)==0
-        {
-            nf=path.concat(dklmember,replace(fname,@dkl_att_prefix,""))
-        }
-        else
-        {
-            nf=path.concat(dklmember,fname)
-        }
-
-        nf=replace(__replace_atts(atts,nf),"/","~")
-        nf=replace(__replace_atts(atts,nf),"*","¨")
-
-        if contains(nf,"@id"){nf=replace(nf,"@id","id_"+uuid()) }
-        
-        rec<nf>:fvalue
-
-    }
-
-    #!
-    __extractViewModel::&rec, &component, required
-    {
-        ref atts=field.dobj(component,"attributes",@null)
-        cls= __class_list(field.dobj(component,"classes",@null))
-
-        if isnull(atts) { ref atts=record.create()}
-
-        if cls!=""{ atts<"class">:cls}
-
-        ref flds=list.create_from_fields(atts)
-
-        dklmember=field.dstr(atts,@member_attribute,"")
-        dklatts=field.dstr(atts,@attlist_attribute,"")
-
-        if dklatts=="*" { dklatts="" }
-
-        if dklmember!="" || required
-        {
-            for i=0;i<list.count(flds)
-            {
-                fvalue=field.str(atts,list.str(flds,i))
-                fname=list.str(flds,i)
-
-                if fvalue==@innerComponentsMark 
-                { 
-                    fvalue=to.json(field.dobj(component,"components",@null))
-                    fname=fname+"*"
-                }
-
-                if dklatts==""
-                {
-                    do __add_attribute(atts,dklmember,rec,fname,fvalue)
-                }
-                else
-                {
-                    if isanyword(list.str(flds,i),replace(dklatts," ",""))
-                    {
-                        do __add_attribute(atts,dklmember,rec,fname,fvalue)
-                    }
-                }
-            }
-        }
-
-        ref components=field.dobj(component,"components",@null)
-
-        if not(isnull(components))
-        {
-            for i=0; i<list.count(components)
-            {
-                do __extractViewModel(rec, list.obj(components,i),@false)
-            }
-        }
-
-    }
-
-    #!
-    __genFieldRoute::cad
-    {
-        // Devuelve una lista con las parte de la ruta del miembro (omitiendo el último)
-        // Se basa en el caracter ~ como delimitador de las partes
-
-        ref lt=split(cad,"~")
-        ref lf=list.create()
-
-        for i=0;i<list.count(lt)-1
-        {
-            do list.add(lf,list.str(lt,i))
-        }
-
-        return lf
-
-    }
-
-    #!
-    __getFieldMember::cad
-    {
-        //Devuelve el nombre del miembro en una lista de partes delimitadas por ~
-        if trim(cad)=="" { return "" }
-        ref lt=split(cad,"~")
-        return list.str(lt,list.count(lt)-1)
-    }
-
-    #!
-    __getFieldRoute::&route
-    {
-        //Devuelve una cadena de ruta de miembro con base en una lista de partes
-        r=""
-        for i=0;i<list.count(route)
-        {
-            if r=="" { r=list.str(route,i) }
-            else { r=r+"/"+ list.str(route,i) }
-        }
-
-        return r
-    }
-
-    #!
-    __createComponentModel::&rec,&input, &view, &element
-    {
-        //El caracter ¨ representa al * para la generación de los miembros
-
-        ref lc=list.create_from_fields(rec)
-        new obj { }
-        for i=0;i<list.count(lc)
-        {
-            ref froute=__genFieldRoute(list.str(lc,i))
-            fmember=__getFieldMember(list.str(lc,i))
-            fullmember=""
-            ref obj_member= obj
-            //Asegurarse que existan todos los miembros de la ruta
-            for j=0;j<list.count(froute)
-            {
-                if not(field.exist(obj_member,list.str(froute,j)))
-                {
-                    obj_member<list.str(froute,j)+"*">:record.create()
-                }
-                else
-                {
-                    if field.typeof(obj_member,list.str(froute,j))!=3
-                    {
-                        obj_member<list.str(froute,j)+"*">:record.create()
-                    }
-
-                    if isnull(field.obj(obj_member,list.str(froute,j))) { obj_member<list.str(froute,j)+"*">:record.create() }
-                }
-
-                ref obj_member=field.obj(obj_member,list.str(froute,j))
-            }
-
-            fullmember=replace(path.concat(__getFieldRoute(froute),fmember),"¨","*")
-
-            if findstr(fullmember,"*")==length(fullmember)-1
-            {
-                obj<fullmember>:from.json(field.str(rec, list.str(lc,i)))
-            }
-            else
-            {
-                if not(@no_dynamic)
-                {
-                    obj<fullmember>:ftext(field.str(rec, list.str(lc,i)))
-                }
-                else
-                {
-                    obj<fullmember>:field.str(rec, list.str(lc,i))
-                }
-            }
-
-            exception { /*Anular cualquier error en la generación de un miembro*/}
-        }
-
-        return obj
-    }
-
-    #!
-    _renderDynamicElement::&input,&view, &element
-    {
-        if @no_dynamic { return }
-        new __componentModelMembers { }
-
-        do __extractViewModel(__componentModelMembers, element,@true)
-
-        ref component=__createComponentModel(__componentModelMembers, input, view, element)
-        if isset("@DynamicContext") { ref cur_dyncontext=@DynamicContext }
-
-        using @DynamicContext
-        {
-            @"component*":component
-            @"view*":view
-            @"element*":element
-            @"input*":input
-        }
-
-        do eval(field.str(element,"attributes/"+@dynamic_attribute))
-        
-        if isset("cur_dyncontext") { ref @DynamicContext=cur_dyncontext }
+        if not(value) { return }
+        ref wsr_el=@@(@DynamicContext,"&element")
+        ref wsr_v=@@(@DynamicContext,"&view")
+        ref wsr_in=@@(@DynamicContext,"&input")
+        out=wsr.list(wsr_in,wsr_v,field.dobj(wsr_el,"components",@null),"")
+        do wsr.emit(out)
     }
 }
