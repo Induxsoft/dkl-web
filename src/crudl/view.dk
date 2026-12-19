@@ -242,7 +242,13 @@ module "view.dkl"
 			context<"_websencia_file">:fn
 			context<"_websencia_view">:vn
 
-			html=runscript(path.concat(@crud_path,"websencia.dk"),"crud_context",context)
+			// El websencia.dk de la carpeta de la entidad (los paquetes V12 traen uno de una línea); si no hay,
+			// el de dkl-web en la raíz de Devkron (crudl/websencia.dk)
+			wsprg=path.concat(@crud_path,"websencia.dk")
+			if not(file.exists(wsprg)) { wsprg="crudl/websencia.dk" }
+			html=runscript(wsprg,"crud_context",context)
+			// Sitio sin render.dk propio: websencia.dk deja la página completa (head con dependencias)
+			if @@(context,"$_websencia_page")!="" { html=@@(context,"$_websencia_page") }
 		}
 		else
 		{

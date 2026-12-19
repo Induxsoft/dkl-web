@@ -1,0 +1,8 @@
+{
+  "name": "induxsoft-webcomponents",
+  "styles": [],
+  "scripts": [
+    "https://cdn.jsdelivr.net/gh/Induxsoft/webcomponents@main/src/js/induxsoft.controls.js",
+    "https://cdn.jsdelivr.net/gh/Induxsoft/webcomponents@main/src/js/induxsoft.controls.editable.js"
+  ]
+}

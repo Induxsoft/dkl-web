@@ -12,6 +12,8 @@ module "Websencia, renderizador DKL de vistas .jsnwm:"
     // websencia.html(&datos, &vista)       -> HTML de la vista (cadena): <style>, árbol y <script>
     // websencia.deps(&doc, carpeta)        -> {styles:[], scripts:[], names:[], unknown:[]} de los .dep
     // websencia.deps_html(&doc, carpeta)   -> etiquetas <link>/<script> de las dependencias
+    // websencia.page(&datos, &doc, &vista) -> documento HTML completo (head con dependencias, body con la vista):
+    //                                          lo usa CRUD-L en sitios sin render.dk propio (fuera de V12)
     // websencia.body_attrs(&datos, &vista) -> atributos de <body> de la vista (bodyAttributes), para quien
     //                                          arme la página completa (en CRUD-L la vista es un fragmento)
     //
@@ -841,6 +843,47 @@ module "Websencia, renderizador DKL de vistas .jsnwm:"
             if wsr.safe_name(k) { out=out + " " + k + '="' + wsr.tpl(wsr.attval(ba,k),"attr") + '"' }
         }
         do wsr.ctx_end(input,tenia)
+        return out
+    }
+
+    // ---- página completa (sitios fuera de V12) ----
+
+    #!
+    wsr.deps_dir::
+    {
+        // Carpeta de los .dep: la del sitio (<raíz web>/_protected/websencia.deps) si existe; si no, la de la
+        // raíz de Devkron (websencia.deps, la instala dkl-web).
+        if isset("@http_context")
+        {
+            dr=field.dstr(@http_context,"request/headers/document_root","")
+            if dr!=""
+            {
+                c=path.concat(dr,"_protected/websencia.deps")
+                if dir.exists(c) { return c }
+            }
+        }
+        return "websencia.deps"
+        exception { return "websencia.deps" }
+    }
+
+    #!
+    websencia.page::&input, &doc, &view
+    {
+        // Documento HTML completo de una vista: <head> con charset, viewport, título (template.title) y las
+        // dependencias del .jsnwm (.dep o URL ad hoc); <body> con bodyAttributes y la vista. Es lo que
+        // necesita un sitio independiente, donde nadie envuelve el fragmento (en V12 lo hace el webshell).
+        body=websencia.html(input,view)
+        battrs=websencia.body_attrs(input,view)
+        titulo=wsr.esc_text(field.dstr(doc,"template/title",""))
+        idioma=wsr.esc_attr(field.dstr(doc,"template/lang","es"))
+        if idioma=="" { idioma="es" }
+        deps=websencia.deps_html(doc,wsr.deps_dir())
+        nl="\n"
+        out="<!DOCTYPE html>" + nl + '<html lang="' + idioma + '">' + nl + "<head>" + nl + '<meta charset="utf-8">' + nl
+        out=out + '<meta name="viewport" content="width=device-width, initial-scale=1">' + nl
+        out=out + "<title>" + titulo + "</title>" + nl
+        if deps!="" { out=out + deps + nl }
+        out=out + "</head>" + nl + "<body" + battrs + ">" + nl + body + nl + "</body>" + nl + "</html>" + nl
         return out
     }
 

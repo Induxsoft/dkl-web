@@ -13,11 +13,30 @@ program "Websencia Render"
     #include "websencia.dkl"
 
     #!
+    ws.sitio_envuelve::
+    {
+        // ¿El sitio tiene su propio render.dk (V12: el webshell envuelve toda respuesta HTML)?
+        ref hc=@@(@crud_context,"&http")
+        if isnull(hc) { return @true }
+        dr=field.dstr(hc,"request/headers/document_root","")
+        if dr=="" { return @true }
+        return file.exists(path.concat(dr,"_protected/render.dk"))
+        exception { return @true }
+    }
+
+    #!
     build_view::
     {
         ref doc=websencia.load(@@(@crud_context,"$_websencia_file"))
         ref vista=websencia.view(doc,@@(@crud_context,"$_websencia_view"))
         h=websencia.html(@crud_context,vista)
+        // Sitio independiente (sin _protected/render.dk que envuelva la respuesta, como el webshell de V12):
+        // la vista sale como página completa, con <head> y las dependencias del .jsnwm. crudl/view.dk la usa
+        // en lugar del fragmento.
+        if not(ws.sitio_envuelve())
+        {
+            @crud_context<"_websencia_page">: websencia.page(@crud_context,doc,vista)
+        }
         return h
         exception
         {
