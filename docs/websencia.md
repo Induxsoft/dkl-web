@@ -46,3 +46,5 @@ Fuera del webshell de V12 nadie envuelve la vista en una página. Desde 1.0.5:
   `websencia.page(datos, websencia.load("x.jsnwm"), websencia.view(doc, "vista"))` en `response/text`.
 - En CRUD-L de dkl-web la lista llega en `output` (arreglo: `@foreach(@('&output'))`), no en `output/items` como en
   el enlace de `element` de V12.
+- 1.0.6: el `<style>` de la vista va en `<head>` de la página completa; la vista de error de CRUD-L sale como página
+  completa en un sitio sin `render.dk`; «Elemento no encontrado» ya no repite los parámetros de la petición.

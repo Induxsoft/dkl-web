@@ -287,6 +287,18 @@ module "view.dkl"
 	error_view:: &params, &input_data, &output_data, &error_info
 	{
 		do render_view(@error_view,params, input_data, output_data,error_info)
+		// Sitio sin _protected/render.dk (fuera de V12): el error sale como página completa, no como fragmento
+		h=@@(@http_context,"$response/text")
+		dr=@@(@http_context,"$request/headers/document_root")
+		if dr!="" && not(contains(tolower(h),"<html"))
+		{
+			if not(file.exists(path.concat(dr,"_protected/render.dk")))
+			{
+				if substring(h,0,5)=="<?xml" && contains(h,"?>") { h=substring(h,findstr(h,"?>")+2,length(h)-findstr(h,"?>")-2) }
+				@http_context<"response/text">:"<!DOCTYPE html>\n<html lang=\"es\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Error</title>\n</head>\n<body>\n"+h+"\n</body>\n</html>\n"
+			}
+		}
+		exception { do pop_exception() }
 	}
 
 	#!

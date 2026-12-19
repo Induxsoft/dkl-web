@@ -148,7 +148,7 @@ module "Entity.dk"
          // do rise_error(-99,to.json(params))
         ref master=dbr.rec(db,ftext(@read_query),params)
         
-        if isnull(master) { do rise_error(404,"Elemento no encontrado: "+to.json(params))}
+        if isnull(master) { do rise_error(404,"Elemento no encontrado")}
         if not(isnull(@childs))
         {
             ref fields=list.create_from_fields(@childs)
