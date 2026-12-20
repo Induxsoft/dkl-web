@@ -23,7 +23,9 @@ de compatibilidad 1.x).
 | `websencia.html(&datos, &vista)` | HTML de la vista (cadena) |
 | `websencia.deps(&doc, carpeta)` / `websencia.deps_html(&doc, carpeta)` | Dependencias `.dep` de una carpeta y URL ad hoc |
 | `websencia.body_attrs(&datos, &vista)` | Atributos de `<body>` (`bodyAttributes`) |
-| `websencia.page(&datos, &doc, &vista)` (1.0.5) | Documento HTML completo: `<head>` con charset, viewport, `template.title` y las dependencias; `<body>` con la vista |
+| `websencia.page(&datos, &doc, &vista)` (1.0.5) | Documento HTML completo: `<head>` con charset, viewport, `template.title`, las `<meta>` de `properties` y el favicon (1.0.7), las dependencias, `view.head` (1.0.7) y el `<style>` de la vista; `<body>` con la vista |
+| `websencia.meta_html(&vista)` (1.0.7) | `<meta>` de `properties` y `<link rel="icon">` de `properties.favicon` |
+| `websencia.head_html(&datos, &vista)` (1.0.7) | Elementos extra de `<head>` de la vista (`view.head`) |
 | `websencia.loadViewModels(archivo)` (1.x) | Igual que `websencia.load` |
 | `websencia.renderView(&datos, &vista)` (1.x) | Escribe la vista en el nodo abierto, dentro de `<websencia-view style="display:contents">` |
 | `@foreach`, `@if`, `downloadImages` (1.x) | Se conservan; `@no_styles` y `@no_script` se respetan |
@@ -48,3 +50,35 @@ Fuera del webshell de V12 nadie envuelve la vista en una página. Desde 1.0.5:
   el enlace de `element` de V12.
 - 1.0.6: el `<style>` de la vista va en `<head>` de la página completa; la vista de error de CRUD-L sale como página
   completa en un sitio sin `render.dk`; «Elemento no encontrado» ya no repite los parámetros de la petición.
+
+## El `<head>` de la página completa (dkl-web 1.0.7)
+`websencia.page` escribe, en este orden:
+
+1. `<meta charset="utf-8">`, el viewport y `<title>` (`template.title`), como antes.
+2. **`<meta>` de `properties` de la vista** (`websencia.meta_html`), solo las que tienen valor, escapadas y sin evaluar
+   marcas (como el título):
+   - `description` y `keywords` (las guarda `fromHTML` de Websencia al importar una página) → `<meta name="…" content="…">`;
+   - `fb_url`, `fb_type`, `fb_title`, `fb_description`, `fb_image` (hoja de propiedades de las plantillas de Websencia 1)
+     → `<meta property="og:url|og:type|og:title|og:description|og:image" …>`;
+   - `tw_card`, `tw_domain`, `tw_url`, `tw_title`, `tw_description`, `tw_image` → `<meta name="twitter:…" …>`;
+   - `favicon` (URL) → `<link rel="icon" href="…">`.
+3. Las dependencias (`.dep` y URL ad hoc), como antes.
+4. **`view.head`** (`websencia.head_html`): lista de elementos extra, en su orden, con la forma de un componente sin
+   hijos:
+   ```json
+   "head": [
+     {"tagName": "link", "attributes": {"rel": "preconnect", "href": "https://fonts.gstatic.com", "crossorigin": ""}},
+     {"tagName": "link", "attributes": {"rel": "stylesheet", "href": "https://cdn…/bootstrap.min.css", "integrity": "sha384-…", "crossorigin": "anonymous"}},
+     {"tagName": "meta", "attributes": {"property": "og:image", "content": "https://…/og.png"}},
+     {"tagName": "script", "attributes": {"src": "js/app.js", "defer": ""}}
+   ]
+   ```
+   Solo `meta`, `link` y `script` (otra etiqueta se omite); los atributos se escriben como los de `bodyAttributes`
+   (nombre válido, valor escapado y marcas `#<…>` evaluadas una vez con los datos de la vista); un atributo booleano va
+   con valor vacío (`defer=""`, equivalente a `defer`); un `script` sale vacío (`<script src="…" defer=""></script>`): el
+   JS en línea sigue yendo en `jscode`.
+5. El `<style>` de la vista.
+
+Una vista sin `properties` con valor ni `view.head` produce exactamente lo mismo que con 1.0.6 (comprobado byte a byte
+con 101 vistas del laboratorio). El renderizador de JavaScript de Websencia (diseñador, vista previa, Exportar HTML) todavía
+no escribe `view.head` ni el favicon; los conserva al guardar el documento (copia los miembros que no conoce).

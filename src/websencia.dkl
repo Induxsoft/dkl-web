@@ -14,6 +14,8 @@ module "Websencia, renderizador DKL de vistas .jsnwm:"
     // websencia.deps_html(&doc, carpeta)   -> etiquetas <link>/<script> de las dependencias
     // websencia.page(&datos, &doc, &vista) -> documento HTML completo (head con dependencias, body con la vista):
     //                                          lo usa CRUD-L en sitios sin render.dk propio (fuera de V12)
+    // websencia.meta_html(&vista)          -> <meta> de properties (description, keywords, og/twitter) y favicon
+    // websencia.head_html(&datos, &vista)  -> elementos extra de <head> de la vista (view.head: meta, link, script)
     // websencia.body_attrs(&datos, &vista) -> atributos de <body> de la vista (bodyAttributes), para quien
     //                                          arme la página completa (en CRUD-L la vista es un fragmento)
     //
@@ -867,12 +869,100 @@ module "Websencia, renderizador DKL de vistas .jsnwm:"
     }
 
     #!
+    websencia.meta_html::&view
+    {
+        // <meta> de las propiedades de la vista (properties: description y keywords, como las guarda fromHTML;
+        // fb_* y tw_* de las plantillas de Websencia 1 como og:* y twitter:*) y el favicon (properties.favicon).
+        // Solo las que tienen valor; el valor se escribe escapado y no se evalúa (como template.title).
+        out=""
+        ref pr=field.dobj(view,"properties",@null)
+        if isnull(pr) { return out }
+        new mapa
+        {
+            @"description":"name=description"
+            @"keywords":"name=keywords"
+            @"fb_url":"property=og:url"
+            @"fb_type":"property=og:type"
+            @"fb_title":"property=og:title"
+            @"fb_description":"property=og:description"
+            @"fb_image":"property=og:image"
+            @"tw_card":"name=twitter:card"
+            @"tw_domain":"name=twitter:domain"
+            @"tw_url":"name=twitter:url"
+            @"tw_title":"name=twitter:title"
+            @"tw_description":"name=twitter:description"
+            @"tw_image":"name=twitter:image"
+        }
+        ref ks=list.create_from_fields(mapa)
+        for i=0; i<list.count(ks)
+        {
+            k=list.str(ks,i)
+            v=""
+            if field.exist(pr,k) { v=wsr.attval(pr,k) }
+            if v!=""
+            {
+                m=field.str(mapa,k)
+                p=findstr(m,"=")
+                if out!="" { out=out + "\n" }
+                out=out + "<meta " + substring(m,0,p) + '="' + substring(m,p+1,length(m)-p-1) + '" content="' + wsr.esc_attr(v) + '">'
+            }
+        }
+        fav=""
+        if field.exist(pr,"favicon") { fav=wsr.attval(pr,"favicon") }
+        if fav!=""
+        {
+            if out!="" { out=out + "\n" }
+            out=out + '<link rel="icon" href="' + wsr.esc_attr(fav) + '">'
+        }
+        return out
+    }
+
+    #!
+    websencia.head_html::&input, &view
+    {
+        // Elementos extra del <head> (view.head, dkl-web 1.0.7): lista de {tagName, attributes} con tagName meta,
+        // link o script (otro se omite), en su orden. Los atributos se escriben como los de bodyAttributes
+        // (escapados, con sus marcas evaluadas una vez); un script sale vacío: <script src=… defer></script>.
+        out=""
+        ref hs=field.dobj(view,"head",@null)
+        if isnull(hs) { return out }
+        tenia=wsr.ctx_begin(input)
+        for i=0; i<list.count(hs)
+        {
+            ref e=list.obj(hs,i)
+            tag=tolower(field.dstr(e,"tagName",""))
+            if tag=="meta" || tag=="link" || tag=="script"
+            {
+                h="<" + tag
+                ref at=field.dobj(e,"attributes",@null)
+                if not(isnull(at))
+                {
+                    ref names=list.create_from_fields(at)
+                    for j=0; j<list.count(names)
+                    {
+                        k=list.str(names,j)
+                        if wsr.safe_name(k) { h=h + " " + k + '="' + wsr.tpl(wsr.attval(at,k),"attr") + '"' }
+                    }
+                }
+                h=h + ">"
+                if tag=="script" { h=h + "</script>" }
+                if out!="" { out=out + "\n" }
+                out=out + h
+            }
+        }
+        do wsr.ctx_end(input,tenia)
+        return out
+    }
+
+    #!
     websencia.page::&input, &doc, &view
     {
         // Documento HTML completo de una vista: <head> con charset, viewport, título (template.title) y las
         // dependencias del .jsnwm (.dep o URL ad hoc); <body> con bodyAttributes y la vista. Es lo que
         // necesita un sitio independiente, donde nadie envuelve el fragmento (en V12 lo hace el webshell).
-        // El <style> de la vista va en <head>; el árbol y el <script> en <body>
+        // El <style> de la vista va en <head>; el árbol y el <script> en <body>.
+        // 1.0.7: tras el título, las <meta> de properties y el favicon (websencia.meta_html); tras las dependencias,
+        // los elementos extra de view.head (websencia.head_html). Una vista sin ellos da lo mismo que en 1.0.6.
         css=field.dstr(view,"styles","")
         sinestilo=@websencia_no_styles
         @websencia_no_styles=@true
@@ -887,7 +977,11 @@ module "Websencia, renderizador DKL de vistas .jsnwm:"
         out="<!DOCTYPE html>" + nl + '<html lang="' + idioma + '">' + nl + "<head>" + nl + '<meta charset="utf-8">' + nl
         out=out + '<meta name="viewport" content="width=device-width, initial-scale=1">' + nl
         out=out + "<title>" + titulo + "</title>" + nl
+        metas=websencia.meta_html(view)
+        if metas!="" { out=out + metas + nl }
         if deps!="" { out=out + deps + nl }
+        extra=websencia.head_html(input,view)
+        if extra!="" { out=out + extra + nl }
         if css!="" && not(@websencia_no_styles) && not(@no_styles) { out=out + "<style>" + css + "</style>" + nl }
         out=out + "</head>" + nl + "<body" + battrs + ">" + nl + body + nl + "</body>" + nl + "</html>" + nl
         return out
