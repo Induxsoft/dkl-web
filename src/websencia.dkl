@@ -79,9 +79,47 @@ module "Websencia, renderizador DKL de vistas .jsnwm:"
     }
 
     #!
+    // Dato dentro de <script> (1.0.8). Antes solo cambiaba '<': una comilla del dato (O'Brien) cerraba la cadena JS.
+    //  - Un texto cualquiera queda bien dentro de una cadena JS con comilla simple, doble o invertida: la barra
+    //    invertida, las comillas, '$', '<' y los saltos de línea pasan a su escape \uXXXX. Fuera de una
+    //    cadena, una comilla escapada da un error de sintaxis, no código.
+    //  - Un objeto o arreglo JSON válido (#<to.json(...)> como expresión, la forma de los datos de página) conserva
+    //    sus comillas dobles y barras (si no, dejaría de ser JSON); se escapan solo los que no pueden ir fuera de sus
+    //    cadenas (comilla simple e invertida, '$' y '<'). Ese valor, dentro de una cadena con comilla doble,
+    //    puede cerrarla: para datos JSON, la cadena con comilla simple o la expresión sin comillas.
     wsr.esc_script::s
     {
-        return replace(s,"<","\\u003c")
+        t=trim(s)
+        es_json=@false
+        if length(t)>1
+        {
+            c1=substring(t,0,1)
+            if c1=="{" || c1=="["
+            {
+                codeblock
+                {
+                    ref j=from.json(t)
+                    if not(isnull(j)) { es_json=@true }
+                    exception
+                    {
+                        do pop_exception()
+                    }
+                }
+            }
+        }
+        r=s
+        if not(es_json)
+        {
+            r=replace(r,"\\","\\u005c")
+            r=replace(r,'"',"\\u0022")
+            r=replace(r,"\r","\\u000d")
+            r=replace(r,"\n","\\u000a")
+        }
+        r=replace(r,"'","\\u0027")
+        r=replace(r,"`","\\u0060")
+        r=replace(r,"$","\\u0024")
+        r=replace(r,"<","\\u003c")
+        return r
     }
 
     #!

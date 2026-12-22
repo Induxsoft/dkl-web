@@ -11,6 +11,14 @@ de compatibilidad 1.x).
 ## Diferencias con 1.x
 - Cada marca `#<expr>` se evalúa una vez y su valor **se escapa**; `#<!expr>` deja HTML crudo. Un dato que contiene
   `#<…>`, `<script>` o comillas sale como texto.
+- **Dentro de `<script>` (1.0.8):** el valor queda bien dentro de una cadena JS con comilla simple, doble o invertida
+  (`var n='#<@('$nombre')>';` con «O'Brien»): la barra invertida, las comillas, `$`, `<` y los saltos de línea pasan a
+  `\uXXXX`. Un objeto o arreglo JSON válido (`var d=#<to.json(@('&datos'))>;`) conserva sus comillas dobles y solo
+  escapa la comilla simple e invertida, `$` y `<`; por eso un dato JSON dentro de una cadena con comilla **doble** puede
+  cerrarla: póngalo sin comillas o con comilla simple. Hasta 1.0.7 solo se cambiaba `<`, y una comilla en el dato
+  cerraba la cadena (se podía ejecutar código). El mismo escape se aplica a un valor dentro de `<style>` (CSS no
+  entiende `\uXXXX`: una comilla del dato ya no cierra la cadena CSS, pero se ve como texto). Las URL `javascript:` en
+  atributos siguen sin filtrarse.
 - `styles` y `jscode` de la vista se escriben tal cual (no se evalúan).
 - Atributos declarables: `data-ws-bool-<atributo>`, `data-ws-if-<atributo>`, `data-ws-class-<clase>`.
 - El texto suelto sale en su lugar, `to.json` de los datos funciona después de `@foreach`, y una marca puede llevar
