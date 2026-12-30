@@ -95,6 +95,11 @@ program "Devkron File System Operations (Dkl FSO) [Do command]"
                 case "delete"
                 {
                     if not(dklfso.auth(obj,@op_id_dkl_fso_delete)) { do rise_error(0,"No autorizado") }
+                    //Borrar un manifiesto cambia los privilegios de la carpeta
+                    if file.extension(resource_uri)==@dklfso_privs_ext
+                    {
+                        if not(dklfso.auth(obj,@op_id_dkl_fso_setprivs)) { do rise_error(0,"No autorizado") }
+                    }
                     if @@(obj,"type")=="folder" { do dir.delete(path.concat(@@(p,"base_path"),resource_uri)) }
                     else 
                     { 
@@ -141,6 +146,7 @@ program "Devkron File System Operations (Dkl FSO) [Do command]"
                 case "mkdir"
                 {
                     if not(dklfso.auth(obj,@op_id_dkl_fso_mkdir)) { do rise_error(0,"No autorizado") }
+                    do dklfso.checkUri(@@(post_data,list.str(uris,i)+"/path"))
                     trg=replace(path.concat(@@(p,"base_path"),path.concat(resource_uri,@@(post_data,list.str(uris,i)+"/path"))),"\\","/")
                     
                     if @@(obj,"type")=="folder" { do dir.ensure(trg) }

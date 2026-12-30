@@ -9,10 +9,54 @@ program "Devkron File System Operations (Dkl FSO) [Upload command]"
     #include "webauth.dkl"
     #include "fso.config.dk"
     #include "fso.dk"
+    #include "zip.dkh"
 
     ref @ziplib = _import_library("System.IO.Compression.ZipFile.dll")
     do _map_function(@ziplib, "System.IO.Compression.ZipFile", "ExtractToDirectory", "zipToDir","System.String,System.String","void")
     do _map_function(-1,"System.Convert","FromBase64String","fbase64","System.String","*")
+
+    //Carpeta (exista o no) con sus privilegios propios o heredados
+    dklfso.folderPrivs::folder
+    {
+        new r
+        {
+            @"type":"folder"
+            @"fullpath":folder
+        }
+        ref privs=dklfso.getPrivs(folder,@true)
+        if not(isnull(privs)) { r<"privileges*">:@@(privs,"&privileges") }
+        return r
+    }
+
+    //Revisa el contenido de un zip antes de extraerlo. Devuelve "" si se puede extraer o el motivo del rechazo
+    dklfso.checkZip::zipfile, folder
+    {
+        ref ents=zip.list(zipfile)
+        last="*"
+        for j=0;j<@count(ents)
+        {
+            ref e=list.obj(ents,j)
+            en=replace(@@(e,"$name"),"\\","/")
+            if dklfso.firstChar(en)=="/" || contains(en,":") { do rise_error(0,"El zip contiene una ruta no válida: "+en) }
+            do dklfso.checkUri(en)
+
+            sub=ifstr(contains(en,"/"),dir.name(en),"")
+            ref fo=dklfso.folderPrivs(path.concat(folder,sub))
+            if sub!=last
+            {
+                if not(dklfso.auth(fo,@op_id_dkl_fso_upload)) { do rise_error(0,"No está autorizado para extraer en: "+sub) }
+                last=sub
+            }
+            if isanyword(tolower(file.extension(en)),tolower(@dklfso_danger_files_ext))
+            {
+                if not(dklfso.auth(fo,@op_id_dkl_fso_danger)) { do rise_error(0,"No autorizado, el zip contiene una extensión peligrosa: "+en) }
+            }
+        }
+
+        exception { return last_error() }
+
+        return ""
+    }
 
     ref p=dklfso.parseRequest()
     
@@ -59,26 +103,30 @@ program "Devkron File System Operations (Dkl FSO) [Upload command]"
     {
         ref f=list.obj(files,i)
 
+        au=@false
+        fres<field.str(f,"filename")+"*">:record.create()
+
+        do dklfso.checkName(field.str(f,"filename"))
+        do dklfso.checkUri(@@(f,"$field"))
+
         rpath = ppath
         //============= Files in folder
         if contains(@@(f,"field"),"/"){ rpath = path.concat(ppath,dir.name(@@(f,"field")))}
         //=============
-        
-        fres<field.str(f,"filename")+"*">:record.create()
+
+        //Privilegios de la carpeta donde queda el archivo (puede ser una subcarpeta con su propio manifiesto)
+        ref dest=dklfso.folderPrivs(rpath)
         au=@true
 
-        if file.exists(path.concat(rpath,field.str(f,"filename")))
+        if not(dklfso.auth(dest,@op_id_dkl_fso_upload))
         {
-            if not(dklfso.auth(dklfso.createObjectInfo(@@(p,"base_path"),@@(p,"uri")),@op_id_dkl_fso_upload)) 
-            {
-                au=@false
-                fres<field.str(f,"filename")+"/message">:"No autorizado"
-            }
+            au=@false
+            fres<field.str(f,"filename")+"/message">:"No autorizado"
         }
 
         if au && isanyword(tolower(file.extension(path.concat(rpath,field.str(f,"filename")))),tolower(@dklfso_danger_files_ext))
         {
-            if not(dklfso.auth(dklfso.createObjectInfo(@@(p,"base_path"),@@(p,"uri")),@op_id_dkl_fso_danger)) 
+            if not(dklfso.auth(dest,@op_id_dkl_fso_danger))
             {
                 au=@false
                 fres<field.str(f,"filename")+"/message">:"No autorizado"
@@ -86,29 +134,45 @@ program "Devkron File System Operations (Dkl FSO) [Upload command]"
         }
 
         // ensure creating folder if not exist
-        do dir.ensure(rpath)
+        if au { do dir.ensure(rpath) }
         // copy
         if au { do file.copy(field.str(f,"temp_file"),path.concat(rpath,field.str(f,"filename"))) }
         
         // Upload Zip and extract
-        if file.extension(field.str(f,"field"))==".zip"+@dklfso_id_process_file || file.extension(field.str(f,"field"))==".rar"+@dklfso_id_process_file
+        if au && ( file.extension(field.str(f,"field"))==".zip"+@dklfso_id_process_file || file.extension(field.str(f,"field"))==".rar"+@dklfso_id_process_file )
         {
-            if not(dklfso.auth(dklfso.createObjectInfo(@@(p,"base_path"),@@(p,"uri")),@op_id_dkl_fso_zip)) 
+            if not(dklfso.auth(dest,@op_id_dkl_fso_zip)) 
             {
                 au=@false
                 fres<field.str(f,"filename")+"/message">:"No autorizado"
             }
             else
             {
-                do zipToDir(path.concat(rpath,field.str(f,"filename")), rpath)
-                exception{}
+                zmsg=dklfso.checkZip(path.concat(rpath,field.str(f,"filename")), rpath)
+                if zmsg==""
+                {
+                    do zipToDir(path.concat(rpath,field.str(f,"filename")), rpath)
+                    exception{}
+                }
+                else
+                {
+                    au=@false
+                    fres<field.str(f,"filename")+"/message">:zmsg
+                }
                 do file.delete(path.concat(rpath,field.str(f,"filename")))
             }
         }
 
         // Upload websencia file and process
-        if file.extension(field.str(f,"field"))==".jsnwm"+@dklfso_id_process_file
+        if au && file.extension(field.str(f,"field"))==".jsnwm"+@dklfso_id_process_file
         {
+            //Extrae los programas que devuelve un servicio externo: exige el permiso de extensiones peligrosas
+            if not(dklfso.auth(dest,@op_id_dkl_fso_danger))
+            {
+                do file.delete(path.concat(rpath,field.str(f,"filename")))
+                do rise_error(0,"No autorizado")
+            }
+
             ref dataws = from.json(file.rtext(path.concat(rpath,field.str(f,"filename"))))
             out_zip = path.concat(rpath,file.justname(field.str(f,"filename")))+".zip"
 
@@ -117,7 +181,6 @@ program "Devkron File System Operations (Dkl FSO) [Upload command]"
             new h { @"Content-Type":"application/json" }
 
             sresponse=http.request("https://websencia.dev/build/","POST",h,to.base64(to.json(dataws)))
-            do file.wtext("ressss.txt", sresponse)
 
             ref dt=from.json(sresponse)
             do http.download(path.concat("https://websencia.dev",replace(@@(dt,"filename"),"./","")), out_zip)

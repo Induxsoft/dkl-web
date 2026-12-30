@@ -4,6 +4,21 @@ module "Devkron File System Operations (Dkl FSO) [lib]"
 {
     do _map_function(_import_library("System.Net.dll"),"System.Net.WebUtility","UrlDecode","net.urldecode","System.String","$")
 
+    //Rechaza las rutas con segmentos ".." (salen de la carpeta base o heredan privilegios de otra carpeta)
+    dklfso.checkUri::uri
+    {
+        if contains("/"+replace(uri,"\\","/")+"/","/../") { do rise_error(0,"Ruta no válida") }
+        return @true
+    }
+
+    //Exige un nombre simple: sin separadores ni ".."
+    dklfso.checkName::name
+    {
+        n=replace(trim(name),"\\","/")
+        if n=="" || n=="." || n==".." || contains(n,"/") { do rise_error(0,"Nombre no válido") }
+        return @true
+    }
+
     dklfso.parseRequest::
     {
         uri_part=trim(list.str(split(field.dstr(@http_context,"request/headers/request_uri","/"),"?"),0))
@@ -15,10 +30,16 @@ module "Devkron File System Operations (Dkl FSO) [lib]"
             @"uri":replace(net.urldecode( uri_part),"\\","/")
         }
 
-        if field.exist(@http_context,"request/get/base_path") && @dklfso_multisites { p<"base_path">:@@(@http_context,"request/get/base_path") }
+        //La carpeta base nunca se acepta desde la petición; con multisites solo se admite el nombre de un sitio (host)
         if field.exist(@http_context,"request/get/uri") { p<"uri">:@@(@http_context,"request/get/uri") }
 
-        if field.exist(@http_context,"request/get/host") && @dklfso_multisites { p<"base_path">: path.concat(@dklfso_websites_path,@@(@http_context,"request/get/host")) }
+        if field.exist(@http_context,"request/get/host") && @dklfso_multisites
+        {
+            do dklfso.checkName(@@(@http_context,"$request/get/host"))
+            p<"base_path">: path.concat(@dklfso_websites_path,@@(@http_context,"$request/get/host"))
+        }
+
+        do dklfso.checkUri(@@(p,"$uri"))
 
         return p
     }
@@ -80,7 +101,7 @@ module "Devkron File System Operations (Dkl FSO) [lib]"
 
     dklfso.auth::&fi,op
     {
-        isauth=@true
+        isauth=@false //Sin función de autorización se deniega
 
         if not(isnull(@dklfso.funcAuthObject))
         {
@@ -100,6 +121,7 @@ module "Devkron File System Operations (Dkl FSO) [lib]"
 
     dklfso.createObjectInfo::base_path,uri
     {
+        do dklfso.checkUri(uri)
         p=path.concat(base_path,uri)
         tp=""
         if dir.exists(p) { tp="folder" }
