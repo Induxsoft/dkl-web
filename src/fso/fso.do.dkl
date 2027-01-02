@@ -83,6 +83,7 @@ program "Devkron File System Operations (Dkl FSO) [Do command]"
     {
         fres<list.str(uris,i)+"*">:record.create()
         fres<list.str(uris,i)+"/done">:@false
+        if dklfso.updir(list.str(uris,i)) || dklfso.updir(@@(post_data,"$"+list.str(uris,i)+"/to")) || dklfso.updir(@@(post_data,"$"+list.str(uris,i)+"/as")) || dklfso.updir(@@(post_data,"$"+list.str(uris,i)+"/path")) { do rise_error(0,"Ruta invalida") }
 
         if list.str(uris,i)=="." { resource_uri=@@(p,"uri") }
         else{ resource_uri=ifstr(replace(dklfso.firstChar(list.str(uris,i)),"\\","/")=="/",list.str(uris,i) ,path.concat(@@(p,"uri"),list.str(uris,i))) }

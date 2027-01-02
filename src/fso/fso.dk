@@ -41,9 +41,17 @@ module "Devkron File System Operations (Dkl FSO) [lib]"
 
         do dklfso.checkUri(@@(p,"$uri"))
 
+        if dklfso.updir(@@(p,"$uri")) || dklfso.updir(@@(p,"$base_path")) { do rise_error(0,"Ruta invalida") }
         return p
     }
 
+    //Indica si una ruta sube de carpeta
+    dklfso.updir::s
+    {
+        if contains("/"+replace(s,"\\","/")+"/","/../") { return @true }
+        return @false
+    }
+    
     dklfso.firstChar::s
     {
         if s=="" { return "" }
@@ -135,9 +143,9 @@ module "Devkron File System Operations (Dkl FSO) [lib]"
             @"path":dir.name(uri)
             @"name":file.name(uri)
         }
-
+        
         do dklfso.objectInfo(r,base_path)
-
+        
         return r
     }
 

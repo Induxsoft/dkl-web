@@ -95,6 +95,18 @@ module "crudl.dkl"
 	@entity_path=path.concat(@crud_path, @entity_name)
 	qname=@@(@http_context,"request/get/_connection")+"@"+@@(@http_context,"request/get/_app_group")
 
+	//#region Validacion de ws y _connection (2026-12-30)
+	// ws se inserta en el JSON de @crudl.access_privilege: solo se admiten caracteres de identificador.
+	acc_ws=trim(field.dstr(@http_context,"request/get/ws",""))
+	if acc_ws!="" && ranydiffchars(acc_ws,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.@ ","~")!=acc_ws { do rise_error(400,"Solicitud no valida (ws)") }
+	// La conexion solo puede venir como tramo de la ruta (routes.map), nunca como parametro de la direccion.
+	acc_ruta=tolower(list.str(split(field.dstr(@http_context,"request/headers/request_uri","/"),"?"),0))+"/"
+	acc_cnn=tolower(trim(field.dstr(@http_context,"request/get/_connection","")))
+	acc_app=tolower(trim(field.dstr(@http_context,"request/get/_app_group","")))
+	if acc_cnn!="" && findstr(acc_ruta,"/"+acc_cnn+"/")<0 { do rise_error(403,"Solicitud no permitida (_connection)") }
+	if acc_app!="" && findstr(acc_ruta,"/"+acc_app+"/")<0 { do rise_error(403,"Solicitud no permitida (_app_group)") }
+	//#endregion
+
 	model_entity = path.concat(@entity_path,"model.dk")
 	controller_entity = path.concat(@entity_path,"controller.dk")
 	

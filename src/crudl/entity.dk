@@ -32,7 +32,7 @@ module "Entity.dk"
     entity.safe_id::id
     {
         //Prevenir inyección de SQL 
-        return ranychars(id,";'`"+'"',"_") 
+        return ranydiffchars(id,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_","_") 
     }
 
     entity.remove_fields::&data, &fields_list

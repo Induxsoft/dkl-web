@@ -22,6 +22,7 @@ program "Devkron File System Operations (Dkl FSO) [Set Properties command]"
         fres<list.str(uris,i)+"*">:record.create()
         fres<list.str(uris,i)+"/props_done">:@false
         fres<list.str(uris,i)+"/privs_done">:@false
+        if dklfso.updir(list.str(uris,i)) { do rise_error(0,"Ruta invalida") }
         
         if list.str(uris,i)=="." { resource_uri=@@(p,"uri") }
         else{ resource_uri=ifstr(replace(dklfso.firstChar(list.str(uris,i)),"\\","/")=="/",list.str(uris,i) ,path.concat(@@(p,"uri"),list.str(uris,i))) }
@@ -30,7 +31,6 @@ program "Devkron File System Operations (Dkl FSO) [Set Properties command]"
         
         if isnull(obj) && field.exist(post_data,list.str(uris,i)+"/text")
         {
-            //Los privilegios son los de la carpeta de destino, no los de la carpeta de la petición
             ref folder_obj=dklfso.createObjectInfo(@@(p,"base_path"),dir.name(resource_uri))
             if dklfso.auth(folder_obj,@op_id_dkl_fso_upload)
             {
